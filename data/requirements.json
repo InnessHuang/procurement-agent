@@ -1,0 +1,14 @@
+{
+  "hard": {
+    "resolution_dpi_min": 300,
+    "network": "有线网络",
+    "quantity": 40,
+    "delivery_days_max": 15,
+    "warranty_years_min": 3,
+    "installation_required": true,
+    "training_required": true
+  },
+  "preference": {
+    "payment": "验收后付款优先，非一票否决"
+  }
+}

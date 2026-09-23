@@ -1,0 +1,72 @@
+[
+  {
+    "supplier": "青岳",
+    "quantity": 40,
+    "resolution_dpi": 300,
+    "network": "有线网络",
+    "unit_price": 4700,
+    "shipping": 8000,
+    "installation": 12000,
+    "service_fee": 0,
+    "training": "远程1场，免费",
+    "delivery_days": 12,
+    "warranty_years": 3,
+    "payment": "验收后30天"
+  },
+  {
+    "supplier": "澄海",
+    "quantity": 40,
+    "resolution_dpi": 300,
+    "network": "有线网络",
+    "unit_price": 5050,
+    "shipping": "已包含",
+    "installation": "已包含",
+    "service_fee": 0,
+    "training": "远程2场，免费",
+    "delivery_days": 10,
+    "warranty_years": 3,
+    "payment": "50%预付，50%验收后"
+  },
+  {
+    "supplier": "北川",
+    "quantity": 40,
+    "resolution_dpi": 203,
+    "network": "有线网络",
+    "unit_price": 4700,
+    "shipping": 7000,
+    "installation": 12000,
+    "service_fee": 0,
+    "training": "远程1场，免费",
+    "delivery_days": 8,
+    "warranty_years": 3,
+    "payment": "验收后30天"
+  },
+  {
+    "supplier": "远屿",
+    "quantity": 40,
+    "resolution_dpi": 300,
+    "network": "有线网络",
+    "unit_price": 4800,
+    "shipping": "已包含",
+    "installation": 10000,
+    "service_fee": 0,
+    "training": "远程1场，免费",
+    "delivery_days": 20,
+    "warranty_years": 3,
+    "payment": "验收后60天"
+  },
+  {
+    "supplier": "星拓",
+    "quantity": 40,
+    "resolution_dpi": 300,
+    "network": "无线网络",
+    "unit_price": 4600,
+    "shipping": 6000,
+    "installation": 18000,
+    "service_fee": 0,
+    "training": "远程1场，免费",
+    "delivery_days": 14,
+    "warranty_years": 4,
+    "payment": "验收后30天"
+  }
+]
