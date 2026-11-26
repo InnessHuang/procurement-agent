@@ -24,6 +24,28 @@ def rule_editor(rows, key):
                           }).to_dict("records")
 
 
+def show_rule_preview(rules, values, categories, missing=()):
+    with st.expander("硬性规则预览", expanded=True):
+        if rules:
+            st.dataframe(pd.DataFrame(rules).rename(columns={"field": "字段", "op": "比较", "value": "目标值"})
+                         .astype({"目标值": str}), hide_index=True, width="stretch")
+        else:
+            st.caption("请点击「预览硬性规则」，核对本次表单的生效清单。")
+        pending = [ALL_FIELDS.get(field, field) for field in missing]
+        pending.extend(ALL_FIELDS[field] for field, category in categories.items()
+                       if category == "待确认" and field not in missing)
+        if pending:
+            st.caption("缺失或待核实：" + "、".join(dict.fromkeys(pending)))
+        active = {rule["field"] for rule in rules}
+        unmapped = [ALL_FIELDS[field] for field, value in values.items()
+                    if value and field in ALL_FIELDS
+                    and (field in {"technical_requirements", "hard_constraints", "quality_requirements",
+                                   "technical_constraints", "minimum_performance"}
+                         or field in RULE_FIELDS and RULE_FIELDS[field][0] not in active)]
+        if unmapped:
+            st.caption("尚未转化为硬性规则：" + "、".join(unmapped))
+
+
 def show_requirement_import(create_project):
     files = st.session_state.requirement_files
     st.caption("上传需求书或技术附件。带字段标签的文件可离线读取，自由文本可用 DeepSeek 补充提取。")
@@ -140,7 +162,7 @@ def review_group(group, identifier, create_project):
                     typed[field] = column.text_input(label, value="" if initial is None else str(initial),
                                                      placeholder=placeholder)
         st.subheader("采购规则分类")
-        st.caption("文件中的分类只供复核。选择「硬性要求」才会将交付、保修或预算转换成筛选规则。"
+        st.caption("文件中的分类只供复核。选择「硬性要求」才会将结构化技术规格、交付、保修或预算转换成筛选规则。"
                    "其他要求可在规则表明确添加。物料和数量随项目基础字段参与筛选。")
         review_fields = [field for field in ALL_FIELDS if field in (facts.keys() | RULE_FIELDS.keys())
                          and field not in {"name", "material", "quantity", "currency"} and field not in WEIGHT_FIELDS]
@@ -156,14 +178,21 @@ def review_group(group, identifier, create_project):
         added_rules = rule_editor([], f"requirement_extra_{form_key}")
         basis = st.text_input("人工修订依据", help="修改来源值、补录字段或解决冲突时请填写。")
         reviewed = st.checkbox("我已核对原件、冲突和规则分类")
+        previewed = st.form_submit_button("预览硬性规则")
         submitted = st.form_submit_button("确认并创建采购项目", type="primary")
-    if submitted:
+    missing_rules = [field for field in RULE_FIELDS if not typed.get(field) and picked.get(field) is None
+                     and (field in conflicts or categories.get(field) == "硬性要求"
+                          or field in {"backrest", "lumbar", "load_kg", "delivery_days", "warranty_years"})]
+    project = None
+    if submitted or previewed:
         try:
-            if not reviewed:
+            if submitted and not reviewed:
                 raise ValueError("请先核对原件、冲突和规则分类。")
             project = confirm_requirement(group, facts, typed, picked, categories, added_rules, basis)
-            create_project(project)
-            st.session_state.requirement_created[identifier] = project["project_id"]
-            st.rerun()
+            if submitted:
+                create_project(project)
+                st.session_state.requirement_created[identifier] = project["project_id"]
+                st.rerun()
         except ValueError as exc:
             st.error(str(exc))
+    show_rule_preview(project["rules"] if project else [], typed, categories, missing_rules)

@@ -1,3 +1,5 @@
+import re
+
 from langchain_core.tools import tool
 
 from tools.cost import fee_detail, number
@@ -51,8 +53,28 @@ def legacy_rules(requirements):
     return rules
 
 
+def comparable_technical(field, actual, target):
+    if field == "technical.load_kg" and isinstance(actual, str):
+        match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:kg|千克|公斤)", actual.strip(), re.I)
+        if match:
+            actual = match[1]
+    aliases = {
+        "technical.backrest": {"mesh": "网布", "leather": "皮质"},
+        "technical.lumbar": {"adjustable": "可调", "fixed": "固定"},
+    }.get(field, {})
+    if aliases:
+        def canonical(value):
+            if isinstance(value, str):
+                return aliases.get(value.strip().casefold(), value)
+            return value
+        return canonical(actual), canonical(target)
+    return actual, target
+
+
 def evaluate_rule(actual, target, op):
-    if actual is None or isinstance(actual, str) and actual.strip() in {"", "未知", "待定", "面议", "待确认"}:
+    if actual is None or isinstance(actual, str) and actual.strip().casefold() in {
+        "", "未知", "待定", "面议", "待确认", "待核实", "未提供", "不明确", "n/a",
+    }:
         return None
     if isinstance(target, bool):
         return actual is target if isinstance(actual, bool) else None
@@ -98,7 +120,8 @@ def check_hard_requirements(suppliers: list, requirements: dict, cost_results: l
                 actual = supplier.get("technical", {}).get(field.removeprefix("technical."))
             else:
                 actual = supplier.get(field)
-            passed = evaluate_rule(actual, target, op)
+            compared_actual, compared_target = comparable_technical(field, actual, target)
+            passed = evaluate_rule(compared_actual, compared_target, op)
             label = LABELS.get(field, "总成本" if field == "total_cost" else field.removeprefix("technical."))
             reason = f"{label}要求 {op} {target}，报价值 {actual if actual is not None else '待核实'}"
             evidence_field = "installation" if field == "installation_provided" and supplier.get(field) is None else field

@@ -12,8 +12,8 @@ from tools.extractor import extract_suppliers
 from tools.import_ui import download_file, import_summary, upload_panel
 from tools.quotes import LABELS, csv_quotes, validate_quote
 from tools.recommend import DEFAULT_WEIGHTS, DIMENSIONS
-from tools.requirement_ui import rule_editor, show_requirement_import
-from tools.requirements_model import build_requirement, core_rules, extra_rules, project_for_analysis
+from tools.requirement_ui import rule_editor, show_requirement_import, show_rule_preview
+from tools.requirements_model import RULE_FIELDS, build_requirement, build_screening_rules, project_for_analysis
 
 DATA = Path(__file__).resolve().parent / "data"
 STATUS = {"qualified": "合格", "rejected": "淘汰", "uncertain": "待核实"}
@@ -144,30 +144,42 @@ def project_form(project):
         weights = {key: column.number_input(label, min_value=0, max_value=100,
                                             value=current.get("weights", DEFAULT_WEIGHTS)[key])
                    for (key, label), column in zip(DIMENSIONS.items(), st.columns(5))}
+        previewed = st.form_submit_button("预览硬性规则")
         submitted = st.form_submit_button("保存采购需求", type="primary")
-    if submitted:
+    shown_rules = current.get("rules", [])
+    if submitted or previewed:
         try:
             if not name.strip() or not material.strip() or not sum(weights.values()):
                 raise ValueError("请填写项目名称、物料名称，并启用至少一个评分维度。")
             values = {**current, "name": name.strip(), "material": material.strip(), "quantity": quantity,
                       "budget": budget, "currency": currency, "technical_requirements": technical or None,
                       "quality_requirements": quality or None, "payment_preference": payment or None}
-            rules = core_rules(values)
+            hard = {}
             if deadline_days is not None:
-                rules.append({"field": "delivery_days", "op": "<=", "value": deadline_days})
+                hard["delivery_days"] = "硬性要求"
                 values["delivery_days"] = deadline_days
             elif cap_days is not None:
                 values["delivery_days"] = None
             if deadline_date is not None:
                 values["delivery_date"] = deadline_date.isoformat()
-                rules.append({"field": "delivery_date", "op": "<=", "value": values["delivery_date"]})
+                hard["delivery_date"] = "硬性要求"
             elif cap_date is not None:
                 values["delivery_date"] = None
-            rules.extend(extra_rules(edited, reserved={("delivery_days", "<="), ("delivery_date", "<=")}))
-            save_manual_project(build_requirement(values, rules=rules, weights=weights))
-            st.success("采购需求已保存，分析会按最新需求更新。")
+            shown_rules = build_screening_rules(
+                values, hard, edited, reserved={("delivery_days", "<="), ("delivery_date", "<=")})
+            if submitted:
+                active_rules = {(rule["field"], rule["op"]) for rule in shown_rules}
+                classifications = {field: kind for field, kind in current.get("classifications", {}).items()
+                                   if kind != "硬性要求"}
+                classifications.update({field: "硬性要求" for field, signature in RULE_FIELDS.items()
+                                        if signature in active_rules})
+                save_manual_project(build_requirement(
+                    values, rules=shown_rules, weights=weights, classifications=classifications))
+                st.success("采购需求已保存，分析会按最新需求更新。")
         except ValueError as exc:
             st.error(str(exc))
+    show_rule_preview(shown_rules, {**current, "technical_requirements": technical,
+                                    "quality_requirements": quality}, {})
 
 
 def add_quotes(records):

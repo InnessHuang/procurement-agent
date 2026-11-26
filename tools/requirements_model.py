@@ -15,6 +15,12 @@ Amount = Annotated[float, Field(ge=0, le=1_000_000_000_000, allow_inf_nan=False)
 Currency = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
 Weight = Annotated[int, Field(ge=0, le=100)]
 Category = Literal["硬性要求", "商务偏好", "参考信息", "待确认"]
+RULE_FIELDS = {
+    "backrest": ("technical.backrest", "="), "lumbar": ("technical.lumbar", "="),
+    "load_kg": ("technical.load_kg", ">="),
+    "delivery_days": ("delivery_days", "<="), "delivery_date": ("delivery_date", "<="),
+    "warranty_years": ("warranty_years", ">="), "budget": ("total_cost", "<="),
+}
 
 
 class RequirementFields(BaseModel):
@@ -31,6 +37,9 @@ class RequirementFields(BaseModel):
     request_date: date | None = None
     product_type: Text | None = None
     technical_requirements: Text | None = None
+    backrest: Text | None = None
+    lumbar: Text | None = None
+    load_kg: Amount | None = None
     minimum_performance: Text | None = None
     technical_certification: Text | None = None
     technical_constraints: Text | None = None
@@ -105,6 +114,7 @@ SECTIONS = {
                  "quantity": "采购数量", "unit": "计量单位", "currency": "币种", "budget": "预算金额",
                  "department": "需求部门", "request_date": "需求日期"},
     "技术规格": {"product_type": "产品型号或类型", "technical_requirements": "核心技术参数",
+                 "backrest": "靠背材质", "lumbar": "腰托类型", "load_kg": "最低承重（kg）",
                  "minimum_performance": "最低性能要求", "technical_certification": "技术认证要求",
                  "technical_constraints": "其他技术约束"},
     "质量要求": {"quality_requirements": "质量标准", "quality_certification": "质量认证要求",
@@ -167,6 +177,29 @@ def extra_rules(rows, reserved=()):
         rules.append(ProcurementRule(field=field, op=op, value=to_rule_value(field, op, raw)).model_dump())
     return rules
 
+
+
+def build_screening_rules(values, categories, added_rules, reserved=()):
+    """Compile only the rules explicitly selected for hard screening."""
+    rules = core_rules(values)
+    applied = []
+    for field, category in categories.items():
+        if category != "硬性要求":
+            continue
+        if field not in RULE_FIELDS:
+            raise ValueError(f"「{FIELDS.get(field, field)}」尚不能直接生成硬性规则。"
+                             "请在补充规则表填写结构化条件，并将原说明设为参考信息。")
+        if values.get(field) is None:
+            raise ValueError(f"请填写硬性要求「{FIELDS[field]}」的值。")
+        quote_field, op = RULE_FIELDS[field]
+        value = values[field]
+        if quote_field == "technical.load_kg":
+            from tools.cost import number
+            if number(value) is None:
+                raise ValueError("最低承重须按 kg 填写有效数字。")
+        rules.append(ProcurementRule(field=quote_field, op=op, value=value).model_dump())
+        applied.append((quote_field, op))
+    return rules + extra_rules(added_rules, reserved=set(reserved) | set(applied))
 
 
 def project_for_analysis(project):
