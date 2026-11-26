@@ -1,66 +1,40 @@
 from langchain_core.tools import tool
 
-# 模糊表述关键词，命中即视为潜在隐性费用
-VAGUE_KEYWORDS = ["已包含", "免费", "赠送", "包含", "面议", "待定", "另计"]
+from tools.cost import FEES, fee_detail
+from tools.quotes import LABELS
+
+
+def has_advance(payment):
+    return bool(payment and any(term in payment for term in ("预付", "定金", "订金"))
+                and not any(term in payment for term in ("无预付", "不预付", "无需预付", "零预付")))
 
 
 @tool
-def analyze_hidden_costs(suppliers: list) -> list:
-    """识别报价中的隐性费用风险。
-
-    重点检查：运费、安装调试、强制服务费、培训 等字段是否使用
-    '已包含'、'免费'、'赠送' 等模糊表述，或缺失、未明确金额。
-
-    Args:
-        suppliers: 供应商报价列表
-
-    Returns:
-        每个供应商的隐性费用风险列表
-    """
+def analyze_hidden_costs(suppliers: list, currency: str | None = None) -> list:
+    """识别缺失、模糊费用及商务风险。明确免费与明确已包含单独标记。"""
     results = []
-
-    for s in suppliers:
+    for supplier in suppliers:
         risks = []
-
-        # 检查各个成本字段
-        for field, label in [
-            ("shipping", "运费"),
-            ("installation", "安装调试"),
-            ("service_fee", "强制服务费"),
-        ]:
-            value = s.get(field)
-
-            if value is None:
-                risks.append({
-                    "field": label,
-                    "issue": "未提供该项信息",
-                    "risk_level": "中",
-                    "suggestion": f"要求供应商补充{label}的具体金额或明确说明",
-                })
-            elif isinstance(value, str):
-                v = value.strip()
-                if any(k in v for k in VAGUE_KEYWORDS):
-                    risks.append({
-                        "field": label,
-                        "issue": f"表述模糊：'{v}'",
-                        "risk_level": "中",
-                        "suggestion": f"要求供应商书面确认{label}是否完全无后续加价",
-                    })
-
-        # 额外风险：付款方式含预付
-        payment = s.get("payment", "")
-        if "预付" in str(payment):
-            risks.append({
-                "field": "付款方式",
-                "issue": f"含预付款：{payment}",
-                "risk_level": "中",
-                "suggestion": "评估现金流压力，尽量争取验收后付款",
-            })
-
-        results.append({
-            "supplier": s.get("supplier"),
-            "hidden_cost_risks": risks,
-            "risk_count": len(risks),
-        })
-
+        for key, label in FEES.items():
+            fee = fee_detail(supplier.get(key))
+            if fee["state"] not in {"missing", "unclear"}:
+                continue
+            issue = "未提供费用" if fee["state"] == "missing" else f"金额未确定：{fee['raw']}"
+            risks.append({"field": label, "issue": issue, "risk_level": "中",
+                          "suggestion": "请确认报价范围和最终金额", "needs_verification": True})
+        for key in ("unit_price", "quantity"):
+            if supplier.get(key) is None:
+                risks.append({"field": LABELS[key], "issue": "缺失，无法计算完整成本", "risk_level": "中",
+                              "suggestion": "请供应商补充", "needs_verification": True})
+        if currency and supplier.get("currency") != currency:
+            risks.append({"field": "币种", "issue": f"未确认可按 {currency} 比价", "risk_level": "中",
+                          "suggestion": "请确认报价币种及换算口径", "needs_verification": True})
+        payment = supplier.get("payment")
+        if not payment or payment.strip() in {"待定", "面议", "待确认", "未知"}:
+            risks.append({"field": "付款条件", "issue": "付款条款未明确", "risk_level": "中",
+                          "suggestion": "确认付款节点与比例", "needs_verification": True})
+        elif has_advance(payment):
+            risks.append({"field": "付款条件", "issue": f"含预付：{payment}", "risk_level": "中",
+                          "suggestion": "评估现金流和预付款保障", "needs_verification": False})
+        results.append({"supplier": supplier.get("supplier"), "hidden_cost_risks": risks, "risk_count": len(risks)})
     return results

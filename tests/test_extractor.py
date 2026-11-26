@@ -17,6 +17,9 @@ text = """
 8天交付，保修3年，50%预付。
 """
 
-result = extract_suppliers.invoke({"text": text})
-
-print(json.dumps(result, ensure_ascii=False, indent=2))
+if __name__ == "__main__":
+    try:
+        result = extract_suppliers.invoke({"text": text})
+    except ValueError as exc:
+        sys.exit(str(exc))
+    print(json.dumps(result, ensure_ascii=False, indent=2))

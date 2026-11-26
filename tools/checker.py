@@ -1,91 +1,116 @@
 from langchain_core.tools import tool
 
+from tools.cost import fee_detail, number
+from tools.quotes import LABELS
 
-def _check_one(supplier: dict, req: dict) -> dict:
-    """检查单个供应商是否满足硬性要求。
+NEGATIVE = {"无", "否", "不提供", "未提供", "不含", "不支持", "无培训", "无安装", "不提供培训", "不提供安装"}
 
-    返回三种状态：
-    - qualified: 全部满足
-    - rejected: 明确不满足
-    - uncertain: 信息缺失，无法判断
-    """
-    hard_fails = []    # 明确不满足
-    uncertain = []     # 信息缺失
 
-    # 分辨率
-    if supplier.get("resolution_dpi") is None:
-        uncertain.append("未提供分辨率，无法判断")
-    elif supplier["resolution_dpi"] < req["resolution_dpi_min"]:
-        hard_fails.append(
-            f"分辨率 {supplier['resolution_dpi']} dpi < {req['resolution_dpi_min']} dpi"
-        )
+def installation_available(supplier):
+    explicit = supplier.get("installation_provided")
+    if isinstance(explicit, bool):
+        return explicit
+    raw = supplier.get("installation")
+    if isinstance(raw, str) and raw.strip() in NEGATIVE:
+        return False
+    fee = fee_detail(raw)
+    if fee["state"] in {"included", "free"} or fee["amount"] and fee["amount"] > 0:
+        return True
+    return None
 
-    # 网络
-    if supplier.get("network") is None:
-        uncertain.append("未提供网络类型，无法判断")
-    else:
-        net = supplier["network"]
-        if not (req["network"] in net or net in req["network"]):
-            hard_fails.append(f"网络为 {net}，不满足{req['network']}")
 
-    # 数量
-    if supplier.get("quantity") is None:
-        uncertain.append("未提供数量，无法判断")
-    elif supplier["quantity"] != req["quantity"]:
-        hard_fails.append(f"数量 {supplier['quantity']} 不等于 {req['quantity']}")
+def training_available(supplier):
+    sessions = number(supplier.get("training_sessions"))
+    if sessions is not None:
+        return sessions >= 1
+    raw = supplier.get("training")
+    if isinstance(raw, str) and raw.strip() in NEGATIVE or raw is False:
+        return False
+    if raw is True:
+        return True
+    if isinstance(raw, str):
+        import re
+        count = re.search(r"(\d+)\s*场", raw)
+        if count:
+            return int(count[1]) >= 1
+    return None
 
-    # 交付
-    if supplier.get("delivery_days") is None:
-        uncertain.append("未提供交付周期，无法判断")
-    elif supplier["delivery_days"] > req["delivery_days_max"]:
-        hard_fails.append(
-            f"交付 {supplier['delivery_days']} 个工作日 > {req['delivery_days_max']} 个工作日"
-        )
 
-    # 保修
-    if supplier.get("warranty_years") is None:
-        uncertain.append("未提供保修年限，无法判断")
-    elif supplier["warranty_years"] < req["warranty_years_min"]:
-        hard_fails.append(
-            f"保修 {supplier['warranty_years']} 年 < {req['warranty_years_min']} 年"
-        )
-
-    # 安装
-    if req["installation_required"] and supplier.get("installation") is None:
-        uncertain.append("未提供安装调试信息，无法判断")
-
-    # 培训
-    if req["training_required"] and not supplier.get("training"):
-        uncertain.append("未提供培训信息，无法判断")
-
-    # 判断状态
-    if hard_fails:
-        status = "rejected"
-    elif uncertain:
-        status = "uncertain"
-    else:
-        status = "qualified"
-
-    return {
-        "supplier": supplier.get("supplier"),
-        "status": status,
-        "qualified": status == "qualified",
-        "hard_fails": hard_fails,
-        "uncertain": uncertain,
-        "reasons": hard_fails + uncertain,
+def legacy_rules(requirements):
+    hard = requirements.get("hard", {})
+    fields = {
+        "resolution_dpi_min": ("resolution_dpi", ">="), "network": ("network", "="),
+        "quantity": ("quantity", "="), "delivery_days_max": ("delivery_days", "<="),
+        "warranty_years_min": ("warranty_years", ">="),
     }
+    rules = [{"field": field, "op": op, "value": hard[key]}
+             for key, (field, op) in fields.items() if hard.get(key) is not None]
+    for key, field in [("installation_required", "installation_provided"), ("training_required", "training")]:
+        if hard.get(key):
+            rules.append({"field": field, "op": "=", "value": True})
+    return rules
+
+
+def evaluate_rule(actual, target, op):
+    if actual is None or isinstance(actual, str) and actual.strip() in {"", "未知", "待定", "面议", "待确认"}:
+        return None
+    if isinstance(target, bool):
+        return actual is target if isinstance(actual, bool) else None
+    if op in {">=", "<="} and number(target) is not None:
+        actual_number = number(actual)
+        if actual_number is None:
+            return None
+        return actual_number >= number(target) if op == ">=" else actual_number <= number(target)
+    if op in {">=", "<="}:
+        from datetime import date
+        try:
+            pair = date.fromisoformat(str(actual)), date.fromisoformat(str(target))
+        except ValueError:
+            return None
+        return pair[0] >= pair[1] if op == ">=" else pair[0] <= pair[1]
+    if op == "=":
+        if isinstance(target, (int, float)):
+            return number(actual) == number(target) if number(actual) is not None else None
+        return str(actual).strip().casefold() == str(target).strip().casefold()
+    if op == "contains":
+        # Membership in a quoted list of certifications or capabilities.
+        import re
+        return str(target).casefold() in {item.strip().casefold() for item in re.split(r"[,，;；、/]", str(actual))}
+    raise ValueError(f"不支持的比较符：{op}")
 
 
 @tool
-def check_hard_requirements(suppliers: list, requirements: dict) -> list:
-    """检查每个供应商是否满足硬性规格要求。
-
-    Args:
-        suppliers: 供应商报价列表
-        requirements: 采购硬性要求
-
-    Returns:
-        每个供应商的合格状态和不合规原因
-    """
-    req = requirements["hard"]
-    return [_check_one(s, req) for s in suppliers]
+def check_hard_requirements(suppliers: list, requirements: dict, cost_results: list | None = None) -> list:
+    """执行项目结构化硬约束，返回合格、淘汰、待核实和逐项依据。"""
+    rules = requirements.get("rules", legacy_rules(requirements))
+    results = []
+    for index, supplier in enumerate(suppliers):
+        details = []
+        for rule in rules:
+            field, target, op = rule["field"], rule["value"], rule["op"]
+            if field == "installation_provided":
+                actual = installation_available(supplier)
+            elif field == "training" and isinstance(target, bool):
+                actual = training_available(supplier)
+            elif field == "total_cost":
+                actual = cost_results[index]["total_cost"] if cost_results else None
+            elif field.startswith("technical."):
+                actual = supplier.get("technical", {}).get(field.removeprefix("technical."))
+            else:
+                actual = supplier.get(field)
+            passed = evaluate_rule(actual, target, op)
+            label = LABELS.get(field, "总成本" if field == "total_cost" else field.removeprefix("technical."))
+            reason = f"{label}要求 {op} {target}，报价值 {actual if actual is not None else '待核实'}"
+            evidence_field = "installation" if field == "installation_provided" and supplier.get(field) is None else field
+            original = supplier.get("evidence", {}).get(evidence_field)
+            edit_key = "technical" if field.startswith("technical.") else evidence_field
+            edits = supplier.get("manual_edits", {}).get(edit_key, [])
+            evidence = f"人工修订：{edits[-1]['basis']}" if edits else original
+            details.append({"field": field, "actual": actual, "target": target, "op": op,
+                            "passed": passed, "reason": reason, "evidence": evidence, "original_evidence": original})
+        fails = [item["reason"] for item in details if item["passed"] is False]
+        uncertain = [item["reason"] for item in details if item["passed"] is None]
+        status = "rejected" if fails else "uncertain" if uncertain else "qualified"
+        results.append({"supplier": supplier.get("supplier"), "status": status, "qualified": status == "qualified",
+                        "hard_fails": fails, "uncertain": uncertain, "reasons": fails + uncertain, "details": details})
+    return results

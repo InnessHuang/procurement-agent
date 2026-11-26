@@ -18,6 +18,7 @@ result = check_hard_requirements.invoke({
 })
 
 for r in result:
-    print(r["supplier"], "→", "合格" if r["qualified"] else "淘汰")
+    labels = {"qualified": "合格", "rejected": "淘汰", "uncertain": "待核实"}
+    print(r["supplier"], "→", labels[r["status"]])
     for reason in r["reasons"]:
         print("   -", reason)

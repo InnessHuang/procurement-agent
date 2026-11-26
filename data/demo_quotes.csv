@@ -1,0 +1,6 @@
+supplier,material,model,specifications,quantity,unit_price,shipping,installation,service_fee,other_fees,delivery_days,warranty_years,payment,ram_gb,storage_gb,currency
+模拟供应商A,办公笔记本电脑,模拟-A01,16 GB 内存 / 512 GB SSD,50,4600,免费,已包含,0,无其他费用,22,3,验收后付款,16,512,CNY
+模拟供应商B,办公笔记本电脑,模拟-B01,16 GB 内存 / 512 GB SSD,50,5200,1200,已包含,免费,无其他费用,8,3,验收后付款,16,512,CNY
+模拟供应商C,办公笔记本电脑,模拟-C01,16 GB 内存 / 512 GB SSD,50,5800,免费,已包含,免费,无其他费用,12,4,验收后60天付款，无需预付,16,512,CNY
+模拟供应商D,办公笔记本电脑,模拟-D01,16 GB 内存 / 512 GB SSD,50,4900,另计，预计1000元,已包含,,待定,10,3,50%预付，余款验收后付款,16,512,CNY
+模拟供应商E,办公笔记本电脑,模拟-E01,8 GB 内存 / 256 GB SSD,50,4800,免费,已包含,免费,无其他费用,7,3,验收后付款,8,256,CNY

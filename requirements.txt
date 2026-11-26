@@ -1,3 +1,5 @@
 langchain>=1.0
 langchain-openai>=1.0
 python-dotenv>=1.0
+streamlit>=1.67,<2
+pydantic>=2,<3

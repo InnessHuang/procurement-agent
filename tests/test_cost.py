@@ -11,7 +11,12 @@ with open("data/quotes.json", encoding="utf-8") as f:
 
 result = calculate_total_cost.invoke({"suppliers": quotes})
 
+def money(value):
+    return "待核实" if value is None else f"{value:,.0f} 元"
+
+
 for r in result:
-    print(f"{r['supplier']}: 总成本 {r['total_cost']:,.0f} 元 "
-          f"(设备 {r['equipment']:,.0f} + 运费 {r['shipping']:,.0f} "
-          f"+ 安装 {r['installation']:,.0f} + 服务费 {r['service_fee']:,.0f})")
+    print(f"{r['supplier']}: TCO {money(r['total_cost'])}，已知小计 {money(r['known_subtotal'])}")
+    print(f"  设备 {money(r['equipment'])} + 运费 {money(r['shipping'])}"
+          f" + 安装 {money(r['installation'])} + 服务费 {money(r['service_fee'])}"
+          f" + 其他费用 {money(r['other_fees'])}")

@@ -1,0 +1,19 @@
+{
+  "name": "办公笔记本电脑采购（模拟案例）",
+  "material": "办公笔记本电脑",
+  "quantity": 50,
+  "currency": "CNY",
+  "budget": 320000,
+  "technical_requirements": "内存至少 16 GB，存储至少 512 GB",
+  "quality_requirements": "整机保修至少 3 年",
+  "payment_preference": "验收后付款",
+  "rules": [
+    {"field": "material", "op": "=", "value": "办公笔记本电脑"},
+    {"field": "quantity", "op": "=", "value": 50},
+    {"field": "ram_gb", "op": ">=", "value": 16},
+    {"field": "storage_gb", "op": ">=", "value": 512},
+    {"field": "delivery_days", "op": "<=", "value": 15},
+    {"field": "warranty_years", "op": ">=", "value": 3}
+  ],
+  "weights": {"price": 35, "delivery": 20, "quality": 15, "terms": 20, "risk": 10}
+}
