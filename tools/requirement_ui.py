@@ -7,7 +7,7 @@ from tools.imports import store_attempt
 from tools.recommend import DEFAULT_WEIGHTS
 from tools.requirement_imports import (
     DEFAULT_CATEGORY, RULE_FIELDS, confirm_requirement, extract_with_ai, grouped_files, merge_facts,
-    read_requirement, requirement_file,
+    draft_rules, read_requirement, requirement_file, rule_candidates, suggested_categories,
 )
 from tools.requirements_model import (
     ALL_FIELDS, CATEGORIES, SECTIONS, WEIGHT_FIELDS,
@@ -24,11 +24,20 @@ def rule_editor(rows, key):
                           }).to_dict("records")
 
 
-def show_rule_preview(rules, values, categories, missing=()):
+def show_rule_preview(rules, values, categories, missing=(), candidates=None):
     with st.expander("硬性规则预览", expanded=True):
         if rules:
-            st.dataframe(pd.DataFrame(rules).rename(columns={"field": "字段", "op": "比较", "value": "目标值"})
-                         .astype({"目标值": str}), hide_index=True, width="stretch")
+            rows = rules if candidates is None else [
+                {**item, "evidence": "；".join(dict.fromkeys(
+                    f"{fact['filename']} · {fact['location']}" +
+                    (f"（分类依据：{fact['classification_source']}）" if fact.get("classification_source") else "")
+                    for fact in item["evidence"]))}
+                for item in candidates
+            ]
+            labels = {"field": "字段", "op": "比较", "value": "目标值", "category": "类型",
+                      "source_text": "原文", "evidence": "来源"}
+            st.dataframe(pd.DataFrame(rows).rename(columns=labels).astype({"目标值": str}),
+                         hide_index=True, width="stretch")
         else:
             st.caption("请点击「预览硬性规则」，核对本次表单的生效清单。")
         pending = [ALL_FIELDS.get(field, field) for field in missing]
@@ -37,11 +46,11 @@ def show_rule_preview(rules, values, categories, missing=()):
         if pending:
             st.caption("缺失或待核实：" + "、".join(dict.fromkeys(pending)))
         active = {rule["field"] for rule in rules}
+        descriptions = {"technical_requirements", "hard_constraints", "quality_requirements",
+                        "technical_constraints", "minimum_performance"} if candidates is None else set()
         unmapped = [ALL_FIELDS[field] for field, value in values.items()
                     if value and field in ALL_FIELDS
-                    and (field in {"technical_requirements", "hard_constraints", "quality_requirements",
-                                   "technical_constraints", "minimum_performance"}
-                         or field in RULE_FIELDS and RULE_FIELDS[field][0] not in active)]
+                    and (field in descriptions or field in RULE_FIELDS and RULE_FIELDS[field][0] not in active)]
         if unmapped:
             st.caption("尚未转化为硬性规则：" + "、".join(unmapped))
 
@@ -52,7 +61,10 @@ def show_requirement_import(create_project):
     uploads = st.file_uploader("上传采购需求文件", type=["txt", "csv", "xlsx", "pdf", "png", "jpg", "jpeg"],
                                accept_multiple_files=True, key="requirement_upload")
     language = st.selectbox("需求 OCR 语言", list(LANGUAGES), format_func=LANGUAGES.get)
-    if st.button("读取采购需求文件", disabled=not uploads):
+    retry = st.button("读取采购需求文件", disabled=not uploads)
+    upload_ids = tuple(item.file_id for item in uploads)
+    if uploads and (retry or upload_ids != st.session_state.get("requirement_upload_ids")):
+        st.session_state.requirement_upload_ids = upload_ids
         batch = []
         with st.spinner("正在提取采购需求文件内容"):
             for item in uploads:
@@ -127,6 +139,21 @@ def review_group(group, identifier, create_project):
     facts = merge_facts(group)
     conflicts = {field: values for field, values in facts.items() if len(values) > 1}
     st.subheader("检查并确认采购需求草稿")
+    defaults = suggested_categories(facts)
+    pending = [item for upload in group for item in upload.get("rule_review", [])]
+    review_rows = [{"字段": item["field"] or "未识别", "类型": item["category"], "候选值": str(item["value"]),
+                    "原文": item["source_text"],
+                    "位置": f"{item['evidence']['filename']} · {item['evidence']['location']}"}
+                   for item in pending]
+    review_rows.extend({"字段": ALL_FIELDS[field], "类型": fact["category"], "候选值": str(fact["value"]), "原文": fact["original"],
+                        "位置": f"{fact['filename']} · {fact['location']}"}
+                       for field, values in facts.items() for items in values.values() for fact in items
+                       if fact["category"] in {"商务偏好", "待确认"})
+    if review_rows:
+        with st.expander("未识别的要求、待确认条件和普通偏好", expanded=True):
+            st.dataframe(pd.DataFrame(review_rows).drop_duplicates(), hide_index=True, width="stretch")
+    if any(item["blocking"] for item in pending):
+        st.warning("有明确硬性要求未转成规则。请核对原件并补充明确规则及修订依据。")
     missing = [ALL_FIELDS[field] for field in ALL_FIELDS if field not in facts]
     if missing:
         st.caption("原件未提取到：" + "、".join(missing))
@@ -162,15 +189,15 @@ def review_group(group, identifier, create_project):
                     typed[field] = column.text_input(label, value="" if initial is None else str(initial),
                                                      placeholder=placeholder)
         st.subheader("采购规则分类")
-        st.caption("文件中的分类只供复核。选择「硬性要求」才会将结构化技术规格、交付、保修或预算转换成筛选规则。"
-                   "其他要求可在规则表明确添加。物料和数量随项目基础字段参与筛选。")
+        st.caption("明确的硬性条件已自动选中。请核对原文和规则预览。待确认项可人工分类，"
+                   "普通偏好默认不参与筛选。物料和数量随项目基础字段参与筛选。")
         review_fields = [field for field in ALL_FIELDS if field in (facts.keys() | RULE_FIELDS.keys())
                          and field not in {"name", "material", "quantity", "currency"} and field not in WEIGHT_FIELDS]
         category_columns = st.columns(3)
         categories = {
             field: category_columns[index % 3].selectbox(
                 ALL_FIELDS[field], CATEGORIES,
-                index=CATEGORIES.index(DEFAULT_CATEGORY.get(field, "参考信息")),
+                index=CATEGORIES.index(defaults.get(field, DEFAULT_CATEGORY.get(field, "参考信息"))),
                 key=f"requirement_category_{form_key}_{field}")
             for index, field in enumerate(review_fields)
         }
@@ -188,6 +215,16 @@ def review_group(group, identifier, create_project):
         try:
             if submitted and not reviewed:
                 raise ValueError("请先核对原件、冲突和规则分类。")
+            if submitted:
+                for field, selection in categories.items():
+                    has_hard = field in RULE_FIELDS and any(
+                        fact["category"] == "硬性要求"
+                        for sources in facts.get(field, {}).values() for fact in sources
+                    )
+                    if has_hard and selection == "待确认":
+                        raise ValueError(f"请先确认硬性条件「{ALL_FIELDS[field]}」的分类。")
+                    if has_hard and selection != "硬性要求" and not basis.strip():
+                        raise ValueError(f"调整「{ALL_FIELDS[field]}」的硬性分类时请填写人工修订依据。")
             project = confirm_requirement(group, facts, typed, picked, categories, added_rules, basis)
             if submitted:
                 create_project(project)
@@ -195,4 +232,5 @@ def review_group(group, identifier, create_project):
                 st.rerun()
         except ValueError as exc:
             st.error(str(exc))
-    show_rule_preview(project["rules"] if project else [], typed, categories, missing_rules)
+    rules = project["rules"] if project else draft_rules(facts, categories)
+    show_rule_preview(rules, typed, categories, missing_rules, rule_candidates(facts, rules))

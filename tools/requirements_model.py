@@ -71,6 +71,7 @@ class RequirementEvidence(BaseModel):
     location: str
     ocr: bool = False
     category: Category = "参考信息"
+    classification_source: str | None = None
 
 
 class ProcurementRule(BaseModel):
@@ -101,6 +102,7 @@ class ProcurementRequirement(RequirementFields):
     corrections: dict[str, dict] = Field(default_factory=dict)
     source_ids: list[str] = Field(default_factory=list)
     source_text: dict[str, list[dict]] = Field(default_factory=dict)
+    rule_review: list[dict] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def valid_decision_settings(self):
@@ -205,7 +207,7 @@ def build_screening_rules(values, categories, added_rules, reserved=()):
 def project_for_analysis(project):
     """Limit the analysis input to confirmed decisions and applicable preferences."""
     context = {key: value for key, value in project.items()
-               if key not in {"source_text", "source_ids", "evidence", "corrections"}}
+               if key not in {"source_text", "source_ids", "evidence", "corrections", "rule_review"}}
     categories = project.get("classifications", {})
     if categories.get("payment_preference", "商务偏好") != "商务偏好":
         context["payment_preference"] = None
