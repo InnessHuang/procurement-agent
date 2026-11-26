@@ -1,0 +1,5 @@
+supplier,material,quantity,currency,unit_price,shipping,installation,service_fee,other_fees,delivery_days,warranty_years,payment,technical
+办公椅甲,人体工学办公椅,30,CNY,540,600,不适用,免费,无其他费用,10,3,验收后付款,"{""backrest"": ""皮面"", ""lumbar"": ""固定"", ""load_kg"": 110}"
+办公椅乙,人体工学办公椅,30,CNY,660,600,不适用,免费,无其他费用,12,3,验收后付款,"{""backrest"": ""网布"", ""lumbar"": ""可调"", ""load_kg"": 130}"
+办公椅丙,人体工学办公椅,30,CNY,560,400,不适用,免费,无其他费用,20,3,验收后付款,"{""backrest"": ""网布"", ""lumbar"": ""可调"", ""load_kg"": 125}"
+办公椅丁,人体工学办公椅,30,CNY,620,,不适用,免费,无其他费用,10,3,验收后付款,"{""backrest"": ""网布"", ""lumbar"": ""可调"", ""load_kg"": 120}"

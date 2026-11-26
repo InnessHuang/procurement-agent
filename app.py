@@ -7,10 +7,13 @@ import pandas as pd
 import streamlit as st
 
 from main import analyze_project, ask_agent
-from tools.cost import FEES, number
+from tools.cost import FEES
 from tools.extractor import extract_suppliers
+from tools.import_ui import download_file, import_summary, upload_panel
 from tools.quotes import LABELS, csv_quotes, validate_quote
 from tools.recommend import DEFAULT_WEIGHTS, DIMENSIONS
+from tools.requirement_ui import rule_editor, show_requirement_import
+from tools.requirements_model import build_requirement, core_rules, extra_rules, project_for_analysis
 
 DATA = Path(__file__).resolve().parent / "data"
 STATUS = {"qualified": "合格", "rejected": "淘汰", "uncertain": "待核实"}
@@ -26,7 +29,9 @@ st.markdown("""
 .block-container {padding-top: 2.2rem; max-width: 1320px}
 </style>
 """, unsafe_allow_html=True)
-for key, default in {"project": None, "records": [], "messages": [], "demo": False, "revision": 0}.items():
+for key, default in {"project": None, "records": [], "messages": [], "demo": False, "revision": 0, "import_files": {},
+                     "project_catalog": {}, "requirement_files": {}, "requirement_batch": [],
+                     "requirement_created": {}}.items():
     st.session_state.setdefault(key, default)
 
 
@@ -38,51 +43,69 @@ def reset_analysis():
     st.session_state.messages = []
 
 
+CONTEXT_KEYS = ("project", "records", "import_files", "messages", "demo")
+
+
+def project_id():
+    project = st.session_state.project
+    return project["project_id"] if project else None
+
+
+def remember_context():
+    st.session_state.project_catalog[project_id()] = {
+        key: st.session_state[key] for key in CONTEXT_KEYS
+    }
+
+
+def activate_context(identifier):
+    remember_context()
+    context = st.session_state.project_catalog.get(identifier, {
+        "project": None, "records": [], "import_files": {}, "messages": [], "demo": False,
+    })
+    for key, value in context.items():
+        st.session_state[key] = value
+    st.session_state.revision += 1
+
+
+def create_project(project):
+    st.session_state.project_catalog[project["project_id"]] = {
+        "project": project, "records": [], "import_files": {}, "messages": [], "demo": False,
+    }
+    activate_context(project["project_id"])
+
+
+def save_manual_project(project):
+    new_context = (st.session_state.project or {}).get("project_id") != project["project_id"]
+    st.session_state.project = project
+    for record in st.session_state.records:
+        record["project_id"] = project["project_id"]
+    st.session_state.project_catalog.pop(None, None)
+    if new_context:
+        st.session_state.revision += 1
+    reset_analysis()
+    remember_context()
+
+
 def load_demo():
-    st.session_state.project = json.loads((DATA / "demo_project.json").read_text(encoding="utf-8"))
+    values = json.loads((DATA / "demo_project.json").read_text(encoding="utf-8"))
+    project = build_requirement(values)
+    create_project(project)
     st.session_state.records = [
-        {**record, "confirmed": True}
+        {**record, "confirmed": True, "project_id": project["project_id"]}
         for record in csv_quotes((DATA / "demo_quotes.csv").read_text(encoding="utf-8"), "模拟案例 CSV")
     ]
     st.session_state.demo = True
-    st.session_state.revision += 1
-    reset_analysis()
+    remember_context()
     go_to("工作台")
 
 
 def new_project():
-    st.session_state.project = None
-    st.session_state.records = []
-    st.session_state.demo = False
-    st.session_state.revision += 1
-    reset_analysis()
+    activate_context(None)
     go_to("采购需求")
 
 
 def display_money(value):
     return "待核实" if value is None else f"{value:,.2f}"
-
-
-def to_rule_value(field, op, raw):
-    raw = raw.strip()
-    if not raw:
-        raise ValueError(f"{field} 缺少约束值。")
-    if field == "delivery_date":
-        if op not in ("<=", ">=", "="):
-            raise ValueError("交付日期支持 <=、>= 或 =。")
-        return date.fromisoformat(raw).isoformat()
-    if field == "installation_provided":
-        if op != "=" or raw not in {"是", "否", "true", "false"}:
-            raise ValueError("提供安装使用 =，值填写是或否。")
-        return raw in {"是", "true"}
-    numeric_fields = {"quantity", "ram_gb", "storage_gb", "resolution_dpi", "training_sessions",
-                      "warranty_years", "delivery_days", "total_cost"}
-    if field in numeric_fields or op in {">=", "<="}:
-        parsed = number(raw)
-        if parsed is None or op == "contains":
-            raise ValueError(f"{field} 需要非负数字和数值比较符。")
-        return float(parsed)
-    return raw
 
 
 def project_form(project):
@@ -95,6 +118,7 @@ def project_form(project):
     limits = {(rule["field"], rule["op"]): rule["value"] for rule in current.get("rules", [])}
     cap_days = limits.get(("delivery_days", "<="))
     cap_date = limits.get(("delivery_date", "<="))
+    currencies = list(dict.fromkeys(["CNY", "USD", "EUR", "JPY", "GBP", current.get("currency", "CNY")]))
     with st.form(f"project_{revision}"):
         a, b = st.columns(2)
         name = a.text_input("项目名称", value=current.get("name", ""))
@@ -103,8 +127,7 @@ def project_form(project):
         quantity = a.number_input("采购数量", min_value=1, max_value=1_000_000_000, value=current.get("quantity", 50))
         budget = b.number_input("预算（可空）", min_value=0.0, max_value=1_000_000_000_000.0,
                                 value=float(current["budget"]) if current.get("budget") is not None else None)
-        currency = c.selectbox("项目币种", ["CNY", "USD", "EUR", "JPY", "GBP"],
-                               index=["CNY", "USD", "EUR", "JPY", "GBP"].index(current.get("currency", "CNY")))
+        currency = c.selectbox("项目币种", currencies, index=currencies.index(current.get("currency", "CNY")))
         a, b = st.columns(2)
         deadline_days = a.number_input("最晚交付周期（工作日，可空）", min_value=0,
                                        value=int(cap_days) if cap_days is not None else None)
@@ -116,11 +139,7 @@ def project_form(project):
         st.subheader("硬性约束")
         st.caption("数量和物料名称自动加入筛选。预算默认用于预警。可添加 total_cost <= 预算作为硬约束。技术和质量说明可在下表录为可计算规则。")
         st.caption("常用字段：ram_gb、storage_gb、delivery_days（工作日）、delivery_date（YYYY-MM-DD）、warranty_years、certifications、installation_provided、training_sessions。自定义字段使用 technical.字段名。")
-        edited = st.data_editor(pd.DataFrame(working_rules, columns=["field", "op", "value"]),
-                                num_rows="dynamic", hide_index=True, width="stretch",
-                                column_config={"field": st.column_config.TextColumn("字段", required=True),
-                                               "op": st.column_config.SelectboxColumn("比较", options=[">=", "<=", "=", "contains"], required=True),
-                                               "value": st.column_config.TextColumn("要求值", required=True)})
+        edited = rule_editor(working_rules, f"manual_rules_{revision}")
         st.subheader("评分权重")
         weights = {key: column.number_input(label, min_value=0, max_value=100,
                                             value=current.get("weights", DEFAULT_WEIGHTS)[key])
@@ -130,43 +149,36 @@ def project_form(project):
         try:
             if not name.strip() or not material.strip() or not sum(weights.values()):
                 raise ValueError("请填写项目名称、物料名称，并启用至少一个评分维度。")
-            rules = [{"field": "material", "op": "=", "value": material.strip()},
-                     {"field": "quantity", "op": "=", "value": quantity}]
+            values = {**current, "name": name.strip(), "material": material.strip(), "quantity": quantity,
+                      "budget": budget, "currency": currency, "technical_requirements": technical or None,
+                      "quality_requirements": quality or None, "payment_preference": payment or None}
+            rules = core_rules(values)
             if deadline_days is not None:
                 rules.append({"field": "delivery_days", "op": "<=", "value": deadline_days})
+                values["delivery_days"] = deadline_days
+            elif cap_days is not None:
+                values["delivery_days"] = None
             if deadline_date is not None:
-                rules.append({"field": "delivery_date", "op": "<=", "value": deadline_date.isoformat()})
-            for row in edited.to_dict("records"):
-                field, op, raw = row["field"], row["op"], row["value"]
-                if not all(isinstance(v, str) and v.strip() for v in (field, op, raw)):
-                    raise ValueError("请完整填写规则的字段、比较符和值。")
-                field = field.strip()
-                if field in {"quantity", "material"} or not (field in LABELS or field == "total_cost"
-                                                             or field.startswith("technical.") and len(field) > 10):
-                    raise ValueError(f"不可添加字段：{field}")
-                value = to_rule_value(field, op, raw)
-                if (field, op) in {("delivery_days", "<="), ("delivery_date", "<=")}:
-                    raise ValueError("请在表格上方填写最晚交付周期或日期。")
-                rules.append({"field": field, "op": op, "value": value})
-            st.session_state.project = {"name": name.strip(), "material": material.strip(), "quantity": quantity,
-                                        "budget": budget, "currency": currency, "technical_requirements": technical,
-                                        "quality_requirements": quality, "payment_preference": payment,
-                                        "rules": rules, "weights": weights}
-            reset_analysis()
+                values["delivery_date"] = deadline_date.isoformat()
+                rules.append({"field": "delivery_date", "op": "<=", "value": values["delivery_date"]})
+            elif cap_date is not None:
+                values["delivery_date"] = None
+            rules.extend(extra_rules(edited, reserved={("delivery_days", "<="), ("delivery_date", "<=")}))
+            save_manual_project(build_requirement(values, rules=rules, weights=weights))
             st.success("采购需求已保存，分析会按最新需求更新。")
         except ValueError as exc:
             st.error(str(exc))
 
 
 def add_quotes(records):
-    st.session_state.records.extend({**record, "confirmed": False} for record in records)
+    st.session_state.records.extend({**record, "confirmed": False, "project_id": project_id()} for record in records)
     st.session_state.revision += 1
     reset_analysis()
 
 
 def quote_editor():
     st.subheader("导入报价")
-    text_tab, csv_tab = st.tabs(["报价文本 · DeepSeek", "CSV 文件"])
+    text_tab, csv_tab, excel_tab, pdf_tab, image_tab = st.tabs(["报价文本", "CSV", "Excel", "PDF", "图片"])
     with text_tab:
         raw = st.text_area("报价原文", height=160)
         if st.button("提取报价"):
@@ -182,15 +194,15 @@ def quote_editor():
         st.caption("使用模板字段。空单元格保留为缺失，金额填写整个报价的费用总额。")
         st.download_button("下载模拟案例 CSV", (DATA / "demo_quotes.csv").read_bytes(),
                            "demo_quotes.csv", "text/csv")
-        upload = st.file_uploader("选择报价 CSV", type="csv")
-        if st.button("导入 CSV", disabled=upload is None):
-            try:
-                batch = csv_quotes(upload.getvalue().decode("utf-8-sig"), upload.name)
-                add_quotes(batch)
-                st.success(f"已导入 {len(batch)} 份报价，请确认。")
-            except (ValueError, UnicodeError) as exc:
-                st.error(f"导入失败：{exc}")
+        upload_panel("CSV", ["csv"], "选择报价 CSV", "导入 CSV", add_quotes)
+    with excel_tab:
+        upload_panel("Excel", ["xlsx"], "选择报价 Excel", "读取 Excel", add_quotes)
+    with pdf_tab:
+        upload_panel("PDF", ["pdf"], "选择报价 PDF", "提取 PDF 文本", add_quotes)
+    with image_tab:
+        upload_panel("图片", ["png", "jpg", "jpeg"], "选择报价图片", "识别报价图片", add_quotes)
     records = st.session_state.records
+    import_summary(records)
     st.subheader("确认报价")
     if notice := st.session_state.pop("quote_notice", None):
         st.success(notice)
@@ -209,11 +221,26 @@ def quote_editor():
     quote = record["quote"]
     with st.expander(f"原始报价 · {record['source']}"):
         st.code(record["raw"], language=None)
-        if "original" in record:
+        original = st.session_state.import_files.get(record.get("file_id"))
+        if original:
+            download_file(original, "quote_original")
+        elif "original" in record:
             st.download_button("下载原始 CSV", record["original"], "original_quotes.csv", "text/csv")
+        if record.get("ocr"):
+            st.warning("此报价来自 OCR，请对照原件确认字段。")
+        if record.get("unmapped"):
+            st.caption("尚未映射的原始列")
+            st.json(record["unmapped"])
     with st.expander("字段证据与人工修订", expanded=True):
         rows = [{"字段": LABELS.get(field, field), "原文证据": evidence}
                 for field, evidence in quote["evidence"].items()]
+        locations = record.get("field_locations", {})
+        issues = record.get("field_issues", {})
+        for field, row in zip(quote["evidence"], rows):
+            if locations:
+                row["位置"] = locations.get(field, "")
+            if issues:
+                row["待核实"] = issues.get(field, "")
         if rows:
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         if record["edits"]:
@@ -359,7 +386,7 @@ def ai_view(project, suppliers):
         with st.chat_message("assistant"):
             try:
                 with st.spinner("正在查询项目数据"):
-                    reply, tools = ask_agent(suppliers, project, [*history, user_message])
+                    reply, tools = ask_agent(suppliers, project_for_analysis(project), [*history, user_message])
                 messages.extend([user_message, {"role": "assistant", "content": reply, "tools": tools}])
                 st.markdown(reply)
                 st.caption("调用工具 · " + "、".join(tools))
@@ -369,33 +396,68 @@ def ai_view(project, suppliers):
                 st.error(f"AI 请求失败（{type(exc).__name__}）。请检查模型和网络后重试。")
 
 
+# Adopt an active project from an earlier app session when it has no ID yet.
+if st.session_state.project and not st.session_state.project.get("project_id"):
+    save_manual_project(build_requirement(st.session_state.project))
+
 with st.sidebar:
     st.markdown("### Procurement Intelligence")
     page = st.radio("导航", PAGES, key="page", label_visibility="collapsed")
     st.divider()
+    available = {identifier: state["project"]["name"] for identifier, state in st.session_state.project_catalog.items()
+                 if identifier is not None}
+    if available:
+        active = project_id()
+        if active is None or st.session_state.project_catalog.get(None, {}).get("records"):
+            available[None] = "未关联项目"
+        choice_key = f"active_project_{st.session_state.revision}"
+        st.selectbox("当前采购项目", list(available), index=list(available).index(active),
+                     format_func=available.get, key=choice_key,
+                     on_change=lambda: activate_context(st.session_state[choice_key]))
     if not st.session_state.project and not st.session_state.records:
         st.button("载入模拟案例", on_click=load_demo, width="stretch")
     else:
         with st.expander("替换为模拟案例"):
-            st.caption("载入后替换当前会话中的需求、报价和对话。")
+            st.caption("模拟案例作为单独项目打开。")
             st.button("确认载入模拟案例", on_click=load_demo, width="stretch")
         with st.expander("新建其他采购项目"):
-            st.caption("新建项目会清空当前会话中的需求、报价和对话。")
-            st.button("确认清空并新建", on_click=new_project, width="stretch")
+            st.caption("现有项目和报价会保留在当前会话，可从侧边栏切换。")
+            st.button("开始新建采购项目", on_click=new_project, width="stretch")
     st.caption("工作数据保存在当前浏览器会话。")
 
 project = st.session_state.project
 records = st.session_state.records
 suppliers = [{**r["quote"], "source": r["source"], "manual_edits": r["edits"]}
-             for r in records if r.get("confirmed")]
+             for r in records if r.get("confirmed") and r.get("project_id") == project_id()]
 st.title(page)
 if project:
     budget = display_money(project["budget"]) if project.get("budget") is not None else "未设"
-    st.caption(f"{project['name']} · {project['quantity']} 件 · 预算 {budget} {project['currency']}")
+    st.caption(f"{project['name']} · {project['quantity']} {project.get('unit') or '件'} · 预算 {budget} {project['currency']}")
 if st.session_state.demo:
     st.info("模拟案例 · 供应商、报价和规格均为面试演示数据。")
 if page == "采购需求":
-    project_form(project)
+    manual, smart = st.tabs(["手动创建", "AI 智能导入"])
+    with manual:
+        project_form(project)
+    with smart:
+        show_requirement_import(create_project)
+    if project and project.get("source_ids"):
+        with st.expander("已确认需求的证据与修订记录"):
+            for index, source_id in enumerate(project["source_ids"]):
+                source = st.session_state.requirement_files.get(source_id)
+                if source:
+                    download_file(source, f"confirmed_requirement_{index}_{source_id}")
+                segments = project["source_text"].get(source_id, [])
+                if segments:
+                    selected = st.selectbox("查看确认时的提取文本", range(len(segments)),
+                                            format_func=lambda i, items=segments: items[i]["location"],
+                                            key=f"confirmed_segments_{index}_{source_id}")
+                    st.code(segments[selected]["text"], language=None, wrap_lines=True)
+            if project["evidence"]:
+                st.dataframe(pd.DataFrame(project["evidence"]).astype({"value": str}),
+                             hide_index=True, width="stretch")
+            if project["corrections"]:
+                st.json(project["corrections"])
 elif page == "报价导入与确认":
     quote_editor()
 elif not project:
@@ -403,7 +465,7 @@ elif not project:
 elif page == "AI 决策助手":
     ai_view(project, suppliers)
 else:
-    result = analyze_project(suppliers, project)
+    result = analyze_project(suppliers, project_for_analysis(project))
     if page == "工作台":
         overview(project, records, suppliers, result)
     else:

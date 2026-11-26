@@ -1,0 +1,53 @@
+{
+  "name": "验收A · 办公椅（模拟案例）",
+  "material": "人体工学办公椅",
+  "quantity": 30,
+  "unit": "把",
+  "currency": "CNY",
+  "budget": 22000.0,
+  "payment_preference": "验收后付款",
+  "rules": [
+    {
+      "field": "material",
+      "op": "=",
+      "value": "人体工学办公椅"
+    },
+    {
+      "field": "quantity",
+      "op": "=",
+      "value": 30
+    },
+    {
+      "field": "delivery_days",
+      "op": "<=",
+      "value": 15
+    },
+    {
+      "field": "warranty_years",
+      "op": ">=",
+      "value": 3
+    },
+    {
+      "field": "technical.backrest",
+      "op": "=",
+      "value": "网布"
+    },
+    {
+      "field": "technical.lumbar",
+      "op": "=",
+      "value": "可调"
+    },
+    {
+      "field": "technical.load_kg",
+      "op": ">=",
+      "value": 120
+    }
+  ],
+  "weights": {
+    "price": 35,
+    "delivery": 20,
+    "quality": 15,
+    "terms": 20,
+    "risk": 10
+  }
+}

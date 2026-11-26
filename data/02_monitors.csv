@@ -1,0 +1,5 @@
+supplier,material,quantity,currency,unit_price,shipping,installation,service_fee,other_fees,delivery_days,warranty_years,payment,technical
+显示器甲,办公显示器,40,CNY,800,450,不适用,免费,无其他费用,10,3,验收后付款,"{""screen_inches"": 24, ""resolution"": ""1920×1080"", ""panel"": ""VA"", ""stand"": ""固定""}"
+显示器乙,办公显示器,40,CNY,1150,800,不适用,免费,无其他费用,13,3,验收后付款,"{""screen_inches"": 27, ""resolution"": ""2560×1440"", ""panel"": ""IPS"", ""stand"": ""支持升降""}"
+显示器丙,办公显示器,40,CNY,1080,500,不适用,免费,无其他费用,20,3,验收后付款,"{""screen_inches"": 27, ""resolution"": ""2560×1440"", ""panel"": ""IPS"", ""stand"": ""支持升降""}"
+显示器丁,办公显示器,40,CNY,1100,,不适用,免费,无其他费用,11,3,验收后付款,"{""screen_inches"": 27, ""resolution"": ""2560×1440"", ""panel"": ""IPS"", ""stand"": ""支持升降""}"

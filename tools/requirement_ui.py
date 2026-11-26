@@ -1,0 +1,169 @@
+"""Requirement draft review and confirmation controls."""
+import pandas as pd
+import streamlit as st
+
+from tools.import_ui import LANGUAGES, download_file
+from tools.imports import store_attempt
+from tools.recommend import DEFAULT_WEIGHTS
+from tools.requirement_imports import (
+    DEFAULT_CATEGORY, RULE_FIELDS, confirm_requirement, extract_with_ai, grouped_files, merge_facts,
+    read_requirement, requirement_file,
+)
+from tools.requirements_model import (
+    ALL_FIELDS, CATEGORIES, SECTIONS, WEIGHT_FIELDS,
+)
+
+def rule_editor(rows, key):
+    return st.data_editor(pd.DataFrame(rows, columns=["field", "op", "value"]),
+                          key=key, num_rows="dynamic", hide_index=True, width="stretch",
+                          column_config={
+                              "field": st.column_config.TextColumn("字段", required=True),
+                              "op": st.column_config.SelectboxColumn("比较", options=[">=", "<=", "=", "contains"],
+                                                                    required=True),
+                              "value": st.column_config.TextColumn("要求值", required=True),
+                          }).to_dict("records")
+
+
+def show_requirement_import(create_project):
+    files = st.session_state.requirement_files
+    st.caption("上传需求书或技术附件。带字段标签的文件可离线读取，自由文本可用 DeepSeek 补充提取。")
+    uploads = st.file_uploader("上传采购需求文件", type=["txt", "csv", "xlsx", "pdf", "png", "jpg", "jpeg"],
+                               accept_multiple_files=True, key="requirement_upload")
+    language = st.selectbox("需求 OCR 语言", list(LANGUAGES), format_func=LANGUAGES.get)
+    if st.button("读取采购需求文件", disabled=not uploads):
+        batch = []
+        with st.spinner("正在提取采购需求文件内容"):
+            for item in uploads:
+                upload = requirement_file(item.name, item.getvalue())
+                entry = files.setdefault(upload["id"], upload)
+                store_attempt(entry, lambda: read_requirement(entry, language), "已读取")
+                if not entry["error"]:
+                    entry["status"] = "已读取，待人工确认"
+                batch.append(entry["id"])
+        st.session_state.requirement_batch = list(dict.fromkeys(batch))
+    batch = [files[key] for key in st.session_state.requirement_batch]
+    if not batch:
+        return
+    st.dataframe(pd.DataFrame([{"文件": upload["name"], "格式": upload["format"], "状态": upload["status"],
+                               "已提取事实": len(upload["evidence"]), "问题": upload["error"] or "—"}
+                              for upload in batch]), hide_index=True, width="stretch")
+    parsed = [upload for upload in batch if upload["segments"]]
+    if st.button("用 DeepSeek 补充提取需求", disabled=not parsed):
+        with st.spinner("正在逐个提取文件中的事实和原文证据"):
+            for upload in parsed:
+                try:
+                    facts, issues = extract_with_ai(upload)
+                    for fact in facts:
+                        if fact not in upload["evidence"]:
+                            upload["evidence"].append(fact)
+                    for issue in issues:
+                        if issue not in upload["issues"]:
+                            upload["issues"].append(issue)
+                    upload.pop("ai_error", None)
+                except ValueError as exc:
+                    upload["ai_error"] = str(exc)
+    show_sources(batch)
+    modes = ["合并为同一个项目", "每份文件分别建立项目"]
+    mode = st.radio("文件与项目关系", modes, horizontal=True,
+                    index=modes.index(st.session_state.get("requirement_mode", modes[0])),
+                    key="requirement_mode_widget")
+    st.session_state.requirement_mode = mode
+    groups = grouped_files(batch, mode == modes[0])
+    options = {tuple(upload["id"] for upload in group): " + ".join(upload["name"] for upload in group)
+               for group in groups}
+    group_ids = st.selectbox("待确认项目草稿", list(options), format_func=options.get)
+    group = [files[key] for key in group_ids]
+    identifier = "_".join(group_ids)
+    if identifier in st.session_state.requirement_created:
+        st.success("此草稿已创建正式采购项目。可从侧边栏切换项目。")
+        return
+    review_group(group, identifier, create_project)
+
+
+def show_sources(batch):
+    for upload in batch:
+        with st.expander(f"原件及证据 · {upload['name']}"):
+            download_file(upload, f"requirement_original_{upload['id']}")
+            if upload["error"]:
+                st.warning(upload["error"])
+            if upload.get("ai_error"):
+                st.warning(upload["ai_error"])
+            for issue in upload["issues"]:
+                st.warning(issue)
+            if upload["evidence"]:
+                rows = [{"字段": ALL_FIELDS[fact["field"]], "原始内容": fact["original"], "规范值": str(fact["value"]),
+                         "位置": fact["location"], "建议分类": fact["category"]} for fact in upload["evidence"]]
+                st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            if upload["segments"]:
+                location = st.selectbox("查看提取文本位置", range(len(upload["segments"])),
+                                        format_func=lambda index, segments=upload["segments"]: segments[index].location,
+                                        key=f"requirement_source_{upload['id']}")
+                st.code(upload["segments"][location].text, language=None, wrap_lines=True)
+
+
+def review_group(group, identifier, create_project):
+    facts = merge_facts(group)
+    conflicts = {field: values for field, values in facts.items() if len(values) > 1}
+    st.subheader("检查并确认采购需求草稿")
+    missing = [ALL_FIELDS[field] for field in ALL_FIELDS if field not in facts]
+    if missing:
+        st.caption("原件未提取到：" + "、".join(missing))
+    if conflicts:
+        st.warning(f"发现 {len(conflicts)} 项字段冲突。请选择其中一个来源值，或填写核实后的值并记录依据。")
+        for field, choices in conflicts.items():
+            for value, sources in choices.items():
+                positions = "、".join(f"{fact['filename']} · {fact['location']}" for fact in sources)
+                st.write(f"{ALL_FIELDS[field]}：{value} · {positions}")
+    if any(upload["error"] for upload in group):
+        st.warning("此草稿包含读取失败的文件。请下载原件核对并补录缺少的要求，再确认。")
+    if any(segment.ocr for upload in group for segment in upload["segments"]):
+        st.caption("草稿含 OCR 来源，请逐项对照原件，尤其是数字和单位。")
+    st.caption("项目名称、物料、数量和项目币种必须由用户确认。空白的选填信息将保留为空。")
+    # New evidence updates only this form; it cannot overwrite a confirmed project.
+    evidence_size = sum(len(upload["evidence"]) for upload in group)
+    form_key = f"{identifier}_{evidence_size}"
+    with st.form(f"requirement_review_{form_key}"):
+        picked = {}
+        typed = {}
+        sections = {**SECTIONS, "评价权重": WEIGHT_FIELDS}
+        for section, fields in sections.items():
+            with st.expander(section, expanded=section == "基础信息" or any(field in facts for field in fields)):
+                columns = st.columns(3)
+                for index, (field, label) in enumerate(fields.items()):
+                    column = columns[index % len(columns)]
+                    choices = facts.get(field, {})
+                    initial = next(iter(choices)) if len(choices) == 1 else None
+                    if field in conflicts:
+                        picked[field] = column.selectbox(f"{label} · 冲突来源", list(choices), index=None,
+                                                        placeholder="请选择来源值", format_func=str)
+                    placeholder = f"默认设置 {DEFAULT_WEIGHTS[field[7:]]}" if field in WEIGHT_FIELDS else None
+                    typed[field] = column.text_input(label, value="" if initial is None else str(initial),
+                                                     placeholder=placeholder)
+        st.subheader("采购规则分类")
+        st.caption("文件中的分类只供复核。选择「硬性要求」才会将交付、保修或预算转换成筛选规则。"
+                   "其他要求可在规则表明确添加。物料和数量随项目基础字段参与筛选。")
+        review_fields = [field for field in ALL_FIELDS if field in (facts.keys() | RULE_FIELDS.keys())
+                         and field not in {"name", "material", "quantity", "currency"} and field not in WEIGHT_FIELDS]
+        category_columns = st.columns(3)
+        categories = {
+            field: category_columns[index % 3].selectbox(
+                ALL_FIELDS[field], CATEGORIES,
+                index=CATEGORIES.index(DEFAULT_CATEGORY.get(field, "参考信息")),
+                key=f"requirement_category_{form_key}_{field}")
+            for index, field in enumerate(review_fields)
+        }
+        st.caption("补充规则字段示例：ram_gb、storage_gb、certifications。自定义字段用 technical.字段名。")
+        added_rules = rule_editor([], f"requirement_extra_{form_key}")
+        basis = st.text_input("人工修订依据", help="修改来源值、补录字段或解决冲突时请填写。")
+        reviewed = st.checkbox("我已核对原件、冲突和规则分类")
+        submitted = st.form_submit_button("确认并创建采购项目", type="primary")
+    if submitted:
+        try:
+            if not reviewed:
+                raise ValueError("请先核对原件、冲突和规则分类。")
+            project = confirm_requirement(group, facts, typed, picked, categories, added_rules, basis)
+            create_project(project)
+            st.session_state.requirement_created[identifier] = project["project_id"]
+            st.rerun()
+        except ValueError as exc:
+            st.error(str(exc))
